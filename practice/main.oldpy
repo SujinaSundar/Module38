@@ -1,0 +1,98 @@
+from fastapi import FastAPI, HTTPException, Depends
+from pydantic import BaseModel
+from passlib.context import CryptContext
+from jose import jwt, JWTError
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from datetime import datetime, timedelta
+
+
+app = FastAPI(title="Review practice")
+
+SECRET_KEY = "secret"
+ALGORITHM = "HS256"
+
+pwd_context = CryptContext(schemes=['bcrypt'],deprecated = "auto")
+
+# 🔑 Security
+security = HTTPBearer()
+
+# 🗄️ Fake DB
+users = {}
+tasks = []
+
+# 📦 Models
+class User(BaseModel):
+    name : str
+    password : str
+
+class Task(BaseModel):
+    title: str
+
+
+# 🔐 Hash password
+def hash_password(password):
+    return pwd_context.hash(password)
+
+def verify_password(plain, hashed):
+    return pwd_context.verify(plain, hashed)
+
+
+# 🔑 Create token
+def create_token(data: dict):
+    to_encode = data.copy()
+    to_encode.update({"exp": datetime.utcnow() + timedelta(minutes=30)})
+    return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+# 🔍 Verify token
+def verify_token(token: str):
+    try:
+        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
+        return payload
+    except JWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+
+# 🔐 Get current user
+def get_current_user(credentials: HTTPAuthorizationCredentials = Depends(security)):
+    return verify_token(credentials.credentials)
+
+
+# ✅ Register
+@app.post("/register")
+def register(user: User):
+    if user.name in users:
+        raise HTTPException(status_code=400, detail="User exists")
+
+    users[user.name] = hash_password(user.password)
+    return {"message": "User registered"}
+
+
+# ✅ Login
+@app.post("/login")
+def login(user: User):
+    if user.name not in users:
+        raise HTTPException(status_code=400, detail="User not found")
+
+    if not verify_password(user.password, users[user.name]):
+        raise HTTPException(status_code=400, detail="Wrong password")
+
+    token = create_token({"sub": user.name})
+    return {"access_token": token}
+
+
+# 📋 Add Task (Protected)
+@app.post("/tasks")
+def add_task(task: Task, user=Depends(get_current_user)):
+    tasks.append({
+        "title": task.title,
+        "user": user["sub"]
+    })
+    return {"message": "Task added"}
+
+
+# 📋 View Tasks
+@app.get("/tasks")
+def get_tasks(user=Depends(get_current_user)):
+    user_tasks = [t for t in tasks if t["user"] == user["sub"]]
+    return user_tasks
